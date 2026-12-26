@@ -9,6 +9,7 @@
 #define mortonND_h
 
 #include <cmath>
+#include <cstdint>
 #include <array>
 #include <tuple>
 #include <type_traits>
@@ -88,6 +89,82 @@ template<>
 constexpr auto SplitByN<1>(std::size_t input, std::size_t) {
     return input & 1U;
 }
+
+namespace detail {
+
+constexpr uint32_t Spread2_32(uint32_t v) noexcept {
+    v = (v | (v << 8U)) & 0x00FF00FFU;
+    v = (v | (v << 4U)) & 0x0F0F0F0FU;
+    v = (v | (v << 2U)) & 0x33333333U;
+    v = (v | (v << 1U)) & 0x55555555U;
+    return v;
+}
+
+constexpr uint64_t Spread2_64(uint64_t v) noexcept {
+    v = (v | (v << 16U)) & 0x0000FFFF0000FFFFULL;
+    v = (v | (v << 8U))  & 0x00FF00FF00FF00FFULL;
+    v = (v | (v << 4U))  & 0x0F0F0F0F0F0F0F0FULL;
+    v = (v | (v << 2U))  & 0x3333333333333333ULL;
+    v = (v | (v << 1U))  & 0x5555555555555555ULL;
+    return v;
+}
+
+constexpr uint32_t Spread3_32(uint32_t v) noexcept {
+    v = (v | (v << 16U)) & 0x030000FFU;
+    v = (v | (v << 8U))  & 0x0300F00FU;
+    v = (v | (v << 4U))  & 0x030C30C3U;
+    v = (v | (v << 2U))  & 0x09249249U;
+    return v;
+}
+
+constexpr uint64_t Spread3_64(uint64_t v) noexcept {
+    v = (v | (v << 32U)) & 0x001F00000000FFFFULL;
+    v = (v | (v << 16U)) & 0x001F0000FF0000FFULL;
+    v = (v | (v << 8U))  & 0x100F00F00F00F00FULL;
+    v = (v | (v << 4U))  & 0x10C30C30C30C30C3ULL;
+    v = (v | (v << 2U))  & 0x1249249249249249ULL;
+    return v;
+}
+
+constexpr uint32_t Compact2_32(uint32_t v) noexcept {
+    v &= 0x55555555U;
+    v = (v | (v >> 1U)) & 0x33333333U;
+    v = (v | (v >> 2U)) & 0x0F0F0F0FU;
+    v = (v | (v >> 4U)) & 0x00FF00FFU;
+    v = (v | (v >> 8U)) & 0x0000FFFFU;
+    return v;
+}
+
+constexpr uint64_t Compact2_64(uint64_t v) noexcept {
+    v &= 0x5555555555555555ULL;
+    v = (v | (v >> 1U))  & 0x3333333333333333ULL;
+    v = (v | (v >> 2U))  & 0x0F0F0F0F0F0F0F0FULL;
+    v = (v | (v >> 4U))  & 0x00FF00FF00FF00FFULL;
+    v = (v | (v >> 8U))  & 0x0000FFFF0000FFFFULL;
+    v = (v | (v >> 16U)) & 0x00000000FFFFFFFFULL;
+    return v;
+}
+
+constexpr uint32_t Compact3_32(uint32_t v) noexcept {
+    v &= 0x09249249U;
+    v = (v | (v >> 2U))  & 0x030C30C3U;
+    v = (v | (v >> 4U))  & 0x0300F00FU;
+    v = (v | (v >> 8U))  & 0x030000FFU;
+    v = (v | (v >> 16U)) & 0x000003FFU;
+    return v;
+}
+
+constexpr uint64_t Compact3_64(uint64_t v) noexcept {
+    v &= 0x1249249249249249ULL;
+    v = (v | (v >> 2U))  & 0x10C30C30C30C30C3ULL;
+    v = (v | (v >> 4U))  & 0x100F00F00F00F00FULL;
+    v = (v | (v >> 8U))  & 0x001F0000FF0000FFULL;
+    v = (v | (v >> 16U)) & 0x001F00000000FFFFULL;
+    v = (v | (v >> 32U)) & 0x00000000001FFFFFULL;
+    return v;
+}
+
+} // namespace detail
 
 /**
  * A fast portable N-dimensional LUT-based Morton encoder.
@@ -263,10 +340,39 @@ public:
     constexpr T Encode(T field0, Args... fields) const
     {
         static_assert(sizeof...(Args) == Dimensions - 1, "'Encode' must be called with exactly 'Dimensions' arguments.");
-        return EncodeInternal(field0, fields...);
+        return EncodeDispatch(
+            std::integral_constant<bool,
+                std::is_integral<T>::value &&
+                ((Dimensions == 2 && FieldBits <= 32) || (Dimensions == 3 && FieldBits <= 21))>{},
+            field0, fields...);
     }
 
 private:
+    template<typename...Args>
+    constexpr T EncodeDispatch(std::false_type, T field0, Args... fields) const
+    {
+        return EncodeInternal(field0, fields...);
+    }
+
+    constexpr T EncodeDispatch(std::true_type, T x, T y) const
+    {
+        return (FieldBits <= 16)
+            ? static_cast<T>(detail::Spread2_32(static_cast<uint32_t>(x)) |
+                             (detail::Spread2_32(static_cast<uint32_t>(y)) << 1U))
+            : static_cast<T>(detail::Spread2_64(static_cast<uint64_t>(x)) |
+                             (detail::Spread2_64(static_cast<uint64_t>(y)) << 1U));
+    }
+
+    constexpr T EncodeDispatch(std::true_type, T x, T y, T z) const
+    {
+        return (FieldBits <= 10)
+            ? static_cast<T>(detail::Spread3_32(static_cast<uint32_t>(x)) |
+                             (detail::Spread3_32(static_cast<uint32_t>(y)) << 1U) |
+                             (detail::Spread3_32(static_cast<uint32_t>(z)) << 2U))
+            : static_cast<T>(detail::Spread3_64(static_cast<uint64_t>(x)) |
+                             (detail::Spread3_64(static_cast<uint64_t>(y)) << 1U) |
+                             (detail::Spread3_64(static_cast<uint64_t>(z)) << 2U));
+    }
     template<typename...Args>
     constexpr T EncodeInternal(T field1, Args... fields) const
     {
@@ -499,10 +605,51 @@ public:
      */
     constexpr auto Decode(T input) const
     {
-        return DecodeInternal(input, std::make_index_sequence<ChunkCount>{});
+        return DecodeDispatch(
+            std::integral_constant<int,
+                !std::is_integral<T>::value ? 0 :
+                (Dimensions == 2 && FieldBits <= 16) ? 21 :
+                (Dimensions == 2 && FieldBits <= 32) ? 22 :
+                (Dimensions == 3 && FieldBits <= 10) ? 31 :
+                (Dimensions == 3 && FieldBits <= 21) ? 32 : 0>{},
+            input);
     }
 
 private:
+    constexpr auto DecodeDispatch(std::integral_constant<int, 0>, T input) const
+    {
+        return DecodeInternal(input, std::make_index_sequence<ChunkCount>{});
+    }
+
+    constexpr std::tuple<T, T> DecodeDispatch(std::integral_constant<int, 21>, T input) const
+    {
+        const uint32_t v = static_cast<uint32_t>(input);
+        return std::make_tuple(static_cast<T>(detail::Compact2_32(v)),
+                               static_cast<T>(detail::Compact2_32(v >> 1U)));
+    }
+
+    constexpr std::tuple<T, T> DecodeDispatch(std::integral_constant<int, 22>, T input) const
+    {
+        const uint64_t v = static_cast<uint64_t>(input);
+        return std::make_tuple(static_cast<T>(detail::Compact2_64(v)),
+                               static_cast<T>(detail::Compact2_64(v >> 1U)));
+    }
+
+    constexpr std::tuple<T, T, T> DecodeDispatch(std::integral_constant<int, 31>, T input) const
+    {
+        const uint32_t v = static_cast<uint32_t>(input);
+        return std::make_tuple(static_cast<T>(detail::Compact3_32(v)),
+                               static_cast<T>(detail::Compact3_32(v >> 1U)),
+                               static_cast<T>(detail::Compact3_32(v >> 2U)));
+    }
+
+    constexpr std::tuple<T, T, T> DecodeDispatch(std::integral_constant<int, 32>, T input) const
+    {
+        const uint64_t v = static_cast<uint64_t>(input);
+        return std::make_tuple(static_cast<T>(detail::Compact3_64(v)),
+                               static_cast<T>(detail::Compact3_64(v >> 1U)),
+                               static_cast<T>(detail::Compact3_64(v >> 2U)));
+    }
     template<std::size_t ChunkStartBit, typename ResultTuple, std::size_t ...I>
     constexpr auto MapComponents(ResultTuple& result, const std::array<LutValue, Dimensions>& chunkLookupResult, std::index_sequence<I...>) const {
         MapComponents<ChunkStartBit>(result, chunkLookupResult, I...);
