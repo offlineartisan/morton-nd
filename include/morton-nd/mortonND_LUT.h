@@ -92,40 +92,6 @@ constexpr auto SplitByN<1>(std::size_t input, std::size_t) {
 
 namespace detail {
 
-constexpr uint32_t Spread2_32(uint32_t v) noexcept {
-    v = (v | (v << 8U)) & 0x00FF00FFU;
-    v = (v | (v << 4U)) & 0x0F0F0F0FU;
-    v = (v | (v << 2U)) & 0x33333333U;
-    v = (v | (v << 1U)) & 0x55555555U;
-    return v;
-}
-
-constexpr uint64_t Spread2_64(uint64_t v) noexcept {
-    v = (v | (v << 16U)) & 0x0000FFFF0000FFFFULL;
-    v = (v | (v << 8U))  & 0x00FF00FF00FF00FFULL;
-    v = (v | (v << 4U))  & 0x0F0F0F0F0F0F0F0FULL;
-    v = (v | (v << 2U))  & 0x3333333333333333ULL;
-    v = (v | (v << 1U))  & 0x5555555555555555ULL;
-    return v;
-}
-
-constexpr uint32_t Spread3_32(uint32_t v) noexcept {
-    v = (v | (v << 16U)) & 0x030000FFU;
-    v = (v | (v << 8U))  & 0x0300F00FU;
-    v = (v | (v << 4U))  & 0x030C30C3U;
-    v = (v | (v << 2U))  & 0x09249249U;
-    return v;
-}
-
-constexpr uint64_t Spread3_64(uint64_t v) noexcept {
-    v = (v | (v << 32U)) & 0x001F00000000FFFFULL;
-    v = (v | (v << 16U)) & 0x001F0000FF0000FFULL;
-    v = (v | (v << 8U))  & 0x100F00F00F00F00FULL;
-    v = (v | (v << 4U))  & 0x10C30C30C30C30C3ULL;
-    v = (v | (v << 2U))  & 0x1249249249249249ULL;
-    return v;
-}
-
 constexpr uint32_t Compact2_32(uint32_t v) noexcept {
     v &= 0x55555555U;
     v = (v | (v >> 1U)) & 0x33333333U;
@@ -340,39 +306,10 @@ public:
     constexpr T Encode(T field0, Args... fields) const
     {
         static_assert(sizeof...(Args) == Dimensions - 1, "'Encode' must be called with exactly 'Dimensions' arguments.");
-        return EncodeDispatch(
-            std::integral_constant<bool,
-                std::is_integral<T>::value &&
-                ((Dimensions == 2 && FieldBits <= 32) || (Dimensions == 3 && FieldBits <= 21))>{},
-            field0, fields...);
-    }
-
-private:
-    template<typename...Args>
-    constexpr T EncodeDispatch(std::false_type, T field0, Args... fields) const
-    {
         return EncodeInternal(field0, fields...);
     }
 
-    constexpr T EncodeDispatch(std::true_type, T x, T y) const
-    {
-        return (FieldBits <= 16)
-            ? static_cast<T>(detail::Spread2_32(static_cast<uint32_t>(x)) |
-                             (detail::Spread2_32(static_cast<uint32_t>(y)) << 1U))
-            : static_cast<T>(detail::Spread2_64(static_cast<uint64_t>(x)) |
-                             (detail::Spread2_64(static_cast<uint64_t>(y)) << 1U));
-    }
-
-    constexpr T EncodeDispatch(std::true_type, T x, T y, T z) const
-    {
-        return (FieldBits <= 10)
-            ? static_cast<T>(detail::Spread3_32(static_cast<uint32_t>(x)) |
-                             (detail::Spread3_32(static_cast<uint32_t>(y)) << 1U) |
-                             (detail::Spread3_32(static_cast<uint32_t>(z)) << 2U))
-            : static_cast<T>(detail::Spread3_64(static_cast<uint64_t>(x)) |
-                             (detail::Spread3_64(static_cast<uint64_t>(y)) << 1U) |
-                             (detail::Spread3_64(static_cast<uint64_t>(z)) << 2U));
-    }
+private:
     template<typename...Args>
     constexpr T EncodeInternal(T field1, Args... fields) const
     {
