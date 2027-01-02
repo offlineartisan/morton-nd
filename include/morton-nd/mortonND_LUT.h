@@ -499,10 +499,138 @@ public:
      */
     constexpr auto Decode(T input) const
     {
-        return DecodeInternal(input, std::make_index_sequence<ChunkCount>{});
+        return DecodeDispatch(input);
     }
 
 private:
+    // Branchless constexpr SWAR bit compaction for integral 1D-4D decoding.
+    // Each helper retains bits spaced by Dimensions and closes gaps in log2(FieldBits) stages:
+    //   2D (stride 2): 0x5555... (1b/2) -> 0x3333... (2b/4) -> 0x0F0F... (4b/8) -> 0x00FF... (8b/16) [-> 0x0000FFFF... (16b/32)]
+    //   3D (stride 3): 0x1249... (1b/3) -> 0x10C3... (2b/6) -> 0x100F... (4b/12) -> 0x001F0000FF0000FF (8b/24, top 5b) -> 0x001F00000000FFFF -> 21b
+    //   4D (stride 4): 0x1111... (1b/4) -> 0x0303... (2b/8) -> 0x000F... (4b/16) [-> 0x000000FF... (8b/32)] -> 8b/16b
+    static constexpr uint_least32_t Compact2D_32(uint_least32_t x) {
+        x &= 0x55555555u;
+        x = (x | (x >> 1)) & 0x33333333u;
+        x = (x | (x >> 2)) & 0x0F0F0F0Fu;
+        x = (x | (x >> 4)) & 0x00FF00FFu;
+        return (x | (x >> 8)) & 0x0000FFFFu;
+    }
+
+    static constexpr uint_least64_t Compact2D_64(uint_least64_t x) {
+        x &= 0x5555555555555555ULL;
+        x = (x | (x >> 1)) & 0x3333333333333333ULL;
+        x = (x | (x >> 2)) & 0x0F0F0F0F0F0F0F0FULL;
+        x = (x | (x >> 4)) & 0x00FF00FF00FF00FFULL;
+        x = (x | (x >> 8)) & 0x0000FFFF0000FFFFULL;
+        return (x | (x >> 16)) & 0x00000000FFFFFFFFULL;
+    }
+
+    static constexpr uint_least32_t Compact3D_32(uint_least32_t x) {
+        x &= 0x09249249u;
+        x = (x | (x >> 2)) & 0x030C30C3u;
+        x = (x | (x >> 4)) & 0x0300F00Fu;
+        x = (x | (x >> 8)) & 0x030000FFu;
+        return (x | (x >> 16)) & 0x000003FFu;
+    }
+
+    static constexpr uint_least64_t Compact3D_64(uint_least64_t x) {
+        x &= 0x1249249249249249ULL;
+        x = (x | (x >> 2)) & 0x10C30C30C30C30C3ULL;
+        x = (x | (x >> 4)) & 0x100F00F00F00F00FULL;
+        x = (x | (x >> 8)) & 0x001F0000FF0000FFULL;
+        x = (x | (x >> 16)) & 0x001F00000000FFFFULL;
+        return (x | (x >> 32)) & 0x00000000001FFFFFULL;
+    }
+
+    static constexpr uint_least32_t Compact4D_32(uint_least32_t x) {
+        x &= 0x11111111u;
+        x = (x | (x >> 3)) & 0x03030303u;
+        x = (x | (x >> 6)) & 0x000F000Fu;
+        return (x | (x >> 12)) & 0x000000FFu;
+    }
+
+    static constexpr uint_least64_t Compact4D_64(uint_least64_t x) {
+        x &= 0x1111111111111111ULL;
+        x = (x | (x >> 3)) & 0x0303030303030303ULL;
+        x = (x | (x >> 6)) & 0x000F000F000F000FULL;
+        x = (x | (x >> 12)) & 0x000000FF000000FFULL;
+        return (x | (x >> 24)) & 0x000000000000FFFFULL;
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 1 && F <= 64), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        return std::make_tuple(input);
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 2 && F <= 16), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least32_t v = static_cast<uint_least32_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact2D_32(v)),
+            static_cast<T>(Compact2D_32(v >> 1)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 2 && F > 16 && F <= 32), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least64_t v = static_cast<uint_least64_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact2D_64(v)),
+            static_cast<T>(Compact2D_64(v >> 1)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 3 && F <= 10), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least32_t v = static_cast<uint_least32_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact3D_32(v)),
+            static_cast<T>(Compact3D_32(v >> 1)),
+            static_cast<T>(Compact3D_32(v >> 2)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 3 && F > 10 && F <= 21), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least64_t v = static_cast<uint_least64_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact3D_64(v)),
+            static_cast<T>(Compact3D_64(v >> 1)),
+            static_cast<T>(Compact3D_64(v >> 2)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 4 && F <= 8), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least32_t v = static_cast<uint_least32_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact4D_32(v)),
+            static_cast<T>(Compact4D_32(v >> 1)),
+            static_cast<T>(Compact4D_32(v >> 2)),
+            static_cast<T>(Compact4D_32(v >> 3)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<(std::is_integral<U>::value && D == 4 && F > 8 && F <= 16), int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        const uint_least64_t v = static_cast<uint_least64_t>(input);
+        return std::make_tuple(
+            static_cast<T>(Compact4D_64(v)),
+            static_cast<T>(Compact4D_64(v >> 1)),
+            static_cast<T>(Compact4D_64(v >> 2)),
+            static_cast<T>(Compact4D_64(v >> 3)));
+    }
+
+    template<std::size_t D = Dimensions, std::size_t F = FieldBits, typename U = T,
+             typename std::enable_if<
+                 !(std::is_integral<U>::value &&
+                   ((D == 1 && F <= 64) || (D == 2 && F <= 32) || (D == 3 && F <= 21) || (D == 4 && F <= 16))),
+                 int>::type = 0>
+    constexpr auto DecodeDispatch(T input) const {
+        return DecodeInternal(input, std::make_index_sequence<ChunkCount>{});
+    }
     template<std::size_t ChunkStartBit, typename ResultTuple, std::size_t ...I>
     constexpr auto MapComponents(ResultTuple& result, const std::array<LutValue, Dimensions>& chunkLookupResult, std::index_sequence<I...>) const {
         MapComponents<ChunkStartBit>(result, chunkLookupResult, I...);

@@ -147,6 +147,130 @@ bool mortonnd_lut::TestDecode() {
         TestDecodeMortonNDLutSet<32, 64>(),
 
         // 64 Dimensions
-        TestDecodeMortonNDLutSet<64, 64>()
+        TestDecodeMortonNDLutSet<64, 64>(),
+
+        // Full-width 1D-4D default aliases, upper-bit boundaries, constexpr decode, and UDT fallback
+        []() -> bool {
+            struct CustomUInt {
+                uint64_t v;
+                constexpr CustomUInt(uint64_t x = 0) : v(x) {}
+                constexpr operator std::size_t() const { return static_cast<std::size_t>(v); }
+                constexpr CustomUInt operator>>(std::size_t s) const { return CustomUInt(v >> s); }
+                constexpr CustomUInt operator<<(std::size_t s) const { return CustomUInt(v << s); }
+                constexpr CustomUInt operator&(std::size_t m) const { return CustomUInt(v & m); }
+                constexpr CustomUInt operator|(CustomUInt o) const { return CustomUInt(v | o.v); }
+            };
+
+            bool ok = true;
+            constexpr auto dec_1d_64 = mortonnd::MortonNDLutDecoder<1, 64, 8>();
+            constexpr auto dec_2d_32 = mortonnd::MortonNDLutDecoder_2D_32();
+            constexpr auto dec_2d_64 = mortonnd::MortonNDLutDecoder_2D_64();
+            constexpr auto dec_3d_32 = mortonnd::MortonNDLutDecoder_3D_32();
+            constexpr auto dec_3d_64 = mortonnd::MortonNDLutDecoder_3D_64();
+            constexpr auto dec_4d_32 = mortonnd::MortonNDLutDecoder<4, 8, 8>();
+            constexpr auto dec_4d_64 = mortonnd::MortonNDLutDecoder<4, 16, 8>();
+            constexpr auto dec_udt_3d = mortonnd::MortonNDLutDecoder<3, 10, 5, CustomUInt>();
+
+            // Constexpr compile-time evaluation check (C++14)
+            constexpr auto ct_3d_64 = dec_3d_64.Decode(0x4924924924924924ULL);
+            static_assert(std::get<0>(ct_3d_64) == 0 && std::get<1>(ct_3d_64) == 0 && std::get<2>(ct_3d_64) == 0x1FFFFFULL,
+                          "constexpr 3D 64-bit decode failed");
+            constexpr auto ct_2d_64 = dec_2d_64.Decode(0xAAAAAAAAAAAAAAAAULL);
+            static_assert(std::get<0>(ct_2d_64) == 0 && std::get<1>(ct_2d_64) == 0xFFFFFFFFULL,
+                          "constexpr 2D 64-bit decode failed");
+            constexpr auto ct_4d_64 = dec_4d_64.Decode(0x8888888888888888ULL);
+            static_assert(std::get<0>(ct_4d_64) == 0 && std::get<3>(ct_4d_64) == 0xFFFFULL,
+                          "constexpr 4D 64-bit decode failed");
+
+            // 1D full 64-bit single-bit + all-ones
+            for (std::size_t b = 0; b < 64; ++b) {
+                const uint64_t code = uint64_t(1) << b;
+                ok &= (std::get<0>(dec_1d_64.Decode(code)) == code);
+            }
+            ok &= (std::get<0>(dec_1d_64.Decode(~uint64_t(0))) == ~uint64_t(0));
+
+            // 2D 32-bit and 64-bit: every bit position + alternating/all-ones masks
+            for (std::size_t b = 0; b < 32; ++b) {
+                const uint32_t code = uint32_t(1) << b;
+                const auto got = dec_2d_32.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<2>(code, 16));
+                ok &= (std::get<1>(got) == join_by_n<2>(code >> 1, 16));
+            }
+            {
+                const auto got = dec_2d_32.Decode(0xFFFFFFFFu);
+                ok &= (std::get<0>(got) == 0xFFFFu && std::get<1>(got) == 0xFFFFu);
+            }
+            for (std::size_t b = 0; b < 64; ++b) {
+                const uint64_t code = uint64_t(1) << b;
+                const auto got = dec_2d_64.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<2>(code, 32));
+                ok &= (std::get<1>(got) == join_by_n<2>(code >> 1, 32));
+            }
+            {
+                const auto got = dec_2d_64.Decode(0xFFFFFFFFFFFFFFFFULL);
+                ok &= (std::get<0>(got) == 0xFFFFFFFFULL && std::get<1>(got) == 0xFFFFFFFFULL);
+            }
+
+            // 3D 32-bit (30-bit) and 64-bit (63-bit): every bit position + full masks
+            for (std::size_t b = 0; b < 30; ++b) {
+                const uint32_t code = uint32_t(1) << b;
+                const auto got = dec_3d_32.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<3>(code, 10));
+                ok &= (std::get<1>(got) == join_by_n<3>(code >> 1, 10));
+                ok &= (std::get<2>(got) == join_by_n<3>(code >> 2, 10));
+            }
+            {
+                const auto got = dec_3d_32.Decode(0x3FFFFFFFu);
+                ok &= (std::get<0>(got) == 0x3FFu && std::get<1>(got) == 0x3FFu && std::get<2>(got) == 0x3FFu);
+            }
+            for (std::size_t b = 0; b < 63; ++b) {
+                const uint64_t code = uint64_t(1) << b;
+                const auto got = dec_3d_64.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<3>(code, 21));
+                ok &= (std::get<1>(got) == join_by_n<3>(code >> 1, 21));
+                ok &= (std::get<2>(got) == join_by_n<3>(code >> 2, 21));
+            }
+            {
+                const auto got = dec_3d_64.Decode(0x7FFFFFFFFFFFFFFFULL);
+                ok &= (std::get<0>(got) == 0x1FFFFFULL && std::get<1>(got) == 0x1FFFFFULL && std::get<2>(got) == 0x1FFFFFULL);
+            }
+
+            // 4D 32-bit and 64-bit: every bit position + full masks
+            for (std::size_t b = 0; b < 32; ++b) {
+                const uint32_t code = uint32_t(1) << b;
+                const auto got = dec_4d_32.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<4>(code, 8));
+                ok &= (std::get<1>(got) == join_by_n<4>(code >> 1, 8));
+                ok &= (std::get<2>(got) == join_by_n<4>(code >> 2, 8));
+                ok &= (std::get<3>(got) == join_by_n<4>(code >> 3, 8));
+            }
+            {
+                const auto got = dec_4d_32.Decode(0xFFFFFFFFu);
+                ok &= (std::get<0>(got) == 0xFFu && std::get<1>(got) == 0xFFu && std::get<2>(got) == 0xFFu && std::get<3>(got) == 0xFFu);
+            }
+            for (std::size_t b = 0; b < 64; ++b) {
+                const uint64_t code = uint64_t(1) << b;
+                const auto got = dec_4d_64.Decode(code);
+                ok &= (std::get<0>(got) == join_by_n<4>(code, 16));
+                ok &= (std::get<1>(got) == join_by_n<4>(code >> 1, 16));
+                ok &= (std::get<2>(got) == join_by_n<4>(code >> 2, 16));
+                ok &= (std::get<3>(got) == join_by_n<4>(code >> 3, 16));
+            }
+            {
+                const auto got = dec_4d_64.Decode(0xFFFFFFFFFFFFFFFFULL);
+                ok &= (std::get<0>(got) == 0xFFFFULL && std::get<1>(got) == 0xFFFFULL && std::get<2>(got) == 0xFFFFULL && std::get<3>(got) == 0xFFFFULL);
+            }
+
+            // User-defined non-integral type uses general LUT path
+            {
+                const uint64_t sample = 0x2A55AA55ULL & 0x3FFFFFFFULL;
+                const auto got = dec_udt_3d.Decode(CustomUInt(sample));
+                ok &= (std::get<0>(got).v == join_by_n<3>(sample, 10));
+                ok &= (std::get<1>(got).v == join_by_n<3>(sample >> 1, 10));
+                ok &= (std::get<2>(got).v == join_by_n<3>(sample >> 2, 10));
+            }
+
+            return ok;
+        }()
     );
 }
